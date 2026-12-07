@@ -128,7 +128,7 @@
           </div>
           
           <!-- 溫習模式按鈕 -->
-          <div id="mc-mode-ui" class="w-full grid gap-2.5 hidden">
+          <div id="mc-mode-ui" class="w-full grid grid-cols-2 gap-2.5 hidden">
             <button class="mc-btn w-full py-3.5 px-2 rounded-xl border-2 border-slate-300 font-bold text-base md:text-lg text-slate-800 bg-white shadow-sm flex items-center justify-center text-center"></button>
             <button class="mc-btn w-full py-3.5 px-2 rounded-xl border-2 border-slate-300 font-bold text-base md:text-lg text-slate-800 bg-white shadow-sm flex items-center justify-center text-center"></button>
             <button class="mc-btn w-full py-3.5 px-2 rounded-xl border-2 border-slate-300 font-bold text-base md:text-lg text-slate-800 bg-white shadow-sm flex items-center justify-center text-center"></button>
@@ -174,10 +174,12 @@
                 <button onclick="window.handleVK('m')" class="vk-btn">m</button>
                 <button onclick="window.handleVK('DEL')" class="vk-btn vk-btn-wide text-red-600">⌫</button>
               </div>
-              <!-- 加入空白鍵與 Enter 的最後一排 -->
-              <div class="flex gap-1 justify-center px-4 md:px-8 mt-0.5">
-                <button onclick="window.handleVK(' ')" class="vk-btn vk-btn-space bg-white border border-slate-300">Space</button>
-                <button onclick="window.handleVK('ENTER')" class="vk-btn vk-btn-space bg-emerald-100 border border-emerald-300 text-emerald-800">Enter ↵</button>
+              <!-- 加入連字號、撇號、空白鍵與 Enter 的最後一排 -->
+              <div class="flex gap-1 justify-center px-2 md:px-6 mt-0.5">
+                <button onclick="window.handleVK('-')" class="vk-btn bg-white border border-slate-300" style="flex:0.75;">-</button>
+                <button onclick="window.handleVK('\'')" class="vk-btn bg-white border border-slate-300" style="flex:0.75;">'</button>
+                <button onclick="window.handleVK(' ')" class="vk-btn vk-btn-space bg-white border border-slate-300" style="flex:2.6;">Space</button>
+                <button onclick="window.handleVK('ENTER')" class="vk-btn vk-btn-space bg-emerald-100 border border-emerald-300 text-emerald-800" style="flex:1.8;">Enter ↵</button>
               </div>
             </div>
           </div>
@@ -285,7 +287,7 @@
     <div class="bg-white rounded-2xl shadow-xl w-full max-w-sm p-5">
       <h3 class="text-base font-bold mb-3">⚙️ 測驗發音設定</h3>
       <select id="voice-select" onchange="window.onVoiceChange()" class="w-full p-3 border-2 border-slate-200 rounded-xl font-bold text-sm bg-slate-50 outline-none"></select>
-      <button onclick="document.getElementById('voice-modal').classList.add('hidden')" class="w-full mt-5 bg-indigo-600 text-white font-bold py-3 rounded-xl shadow">完成</button>
+      <button onclick="document.getElementById('voice-modal').classList.add('hidden'); document.getElementById('voice-modal').classList.remove('flex');" class="w-full mt-5 bg-indigo-600 text-white font-bold py-3 rounded-xl shadow">完成</button>
     </div>
   </div>
 
@@ -330,15 +332,18 @@
   <!-- JavaScript 核心邏輯 -->
   <script>
     // ----------------------------------------------------
-    // 防雙擊放大與安全驗證
+    // 安全驗證與工具函式
     // ----------------------------------------------------
-    // 攔截過快的 touchstart 事件來防止 iOS Safari 雙擊放大
-    var lastTouchEnd = 0;
-    document.addEventListener('touchend', function(event) {
-      var now = (new Date()).getTime();
-      if (now - lastTouchEnd <= 300) { event.preventDefault(); }
-      lastTouchEnd = now;
-    }, false);
+    function escapeHtml(str) {
+      return String(str == null ? '' : str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function pad2(n) { return n < 10 ? '0' + n : String(n); }
 
     window.safeBack = function() {
       if (document.referrer && document.referrer.startsWith(window.location.origin)) { history.back(); }
@@ -372,23 +377,52 @@
 
     window.globalData = { topics: [], records: [], lessonCache: {}, commitSha: localStorage.getItem('latestCommitSha') || '' };
     var audioState = {};
-    var syncEngine = { queue: [], active: false, commitBatch: [], totalInQueue: 0, initialPayload: null };
+    var syncEngine = { queue: [], active: false, isFlushing: false, commitBatch: [], totalInQueue: 0, initialPayload: null };
     var gridEditorState = { isNew: true, topicId: '', items: [], imgObj: null, base64: '' };
-    var activeEditIdx = -1, currentAudioPlayer = null;
+    var activeEditIdx = -1, sharedAudio = new Audio(), mcClickLocked = false;
     var currentQuestions = [], currentIndex = 0, currentScore = 0, currentTopicId = '', currentTopicName = '', mistakes = [];
     var currentQuizMode = 'view', currentTypedAnswer = '', currentMcChoices = [];
     var quizImgHeight = localStorage.getItem('quizImgHeight') ? parseInt(localStorage.getItem('quizImgHeight'), 10) : 344;
     var currentInspectingTopicId = '', currentMissingAudioTasks = [];
 
-    function callGasApi(action, payload) {
-      var fullPayload = Object.assign({}, payload, { CONFIG: window.CONFIG });
+    function unlockSharedAudio() {
+      try {
+        sharedAudio.pause();
+        sharedAudio.src = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+        var p = sharedAudio.play();
+        if (p && p.catch) p.catch(function(){});
+      } catch (e) {}
+    }
+
+    function callGasApi(action, payload, retriedPin) {
+      var fullPayload = Object.assign({}, payload || {}, { CONFIG: window.CONFIG });
+      var pin = localStorage.getItem('family_gas_pin_v1') || '';
+      var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      var timer = ctrl ? setTimeout(function() { ctrl.abort(); }, 45000) : null;
       return fetch(window.CONFIG.GAS_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ action: action, payload: fullPayload })
-      }).then(function(r) { return r.json(); }).then(function(d) {
-        if (d.status === 'error') throw new Error(d.message);
+        body: JSON.stringify({ action: action, pin: pin, payload: fullPayload }),
+        signal: ctrl ? ctrl.signal : undefined
+      }).then(function(r) {
+        if (timer) clearTimeout(timer);
+        return r.json();
+      }).then(function(d) {
+        if (d.status === 'error') {
+          if (!retriedPin && d.message && d.message.indexOf('PIN_REQUIRED') === 0) {
+            var inputPin = window.prompt('請輸入家庭 PIN（輸入一次即會儲存在本機，亦可於主頁設定）：');
+            if (inputPin !== null && inputPin.trim() !== '') {
+              localStorage.setItem('family_gas_pin_v1', inputPin.trim());
+              return callGasApi(action, payload, true);
+            }
+          }
+          throw new Error(d.message);
+        }
         return d;
+      }).catch(function(err) {
+        if (timer) clearTimeout(timer);
+        if (err && err.name === 'AbortError') throw new Error('後端請求逾時，請重試');
+        throw err;
       });
     }
 
@@ -396,11 +430,11 @@
       var s = document.getElementById('sync-status');
       if (!s) return;
       if (isSyncing) {
-        s.innerHTML = '<span class="hourglass-spin">⏳</span> <span class="ml-1">' + (customText || '自動同步...') + '</span>';
+        s.innerHTML = '<span class="hourglass-spin">⏳</span> <span class="ml-1">' + escapeHtml(customText || '自動同步...') + '</span>';
         s.className = 'cursor-pointer text-xs md:text-sm font-bold text-amber-400 flex items-center bg-slate-800 px-2.5 py-1 rounded-full border border-amber-500/40 hover:bg-slate-700 transition';
       } else if (customText) {
         var isFail = customText.indexOf('失敗') !== -1 || customText.indexOf('錯誤') !== -1;
-        s.innerHTML = '<span>' + (isFail ? '⚠️' : '☁️') + '</span> <span class="ml-1">' + customText + '</span>';
+        s.innerHTML = '<span>' + (isFail ? '⚠️' : '☁️') + '</span> <span class="ml-1">' + escapeHtml(customText) + '</span>';
         s.className = 'cursor-pointer text-xs md:text-sm font-bold ' + (isFail ? 'text-red-400 border-red-500/40' : 'text-amber-300 border-amber-500/40') + ' flex items-center bg-slate-800 px-2.5 py-1 rounded-full border hover:bg-slate-700 transition';
       } else {
         s.innerHTML = '<span>✅</span> <span class="ml-1">已同步</span>';
@@ -425,15 +459,17 @@
       var url = 'https://api.github.com/repos/' + window.CONFIG.GITHUB_REPO + '/commits/' + window.CONFIG.GITHUB_BRANCH;
       fetch(url, { headers: { 'Accept': 'application/vnd.github.sha' }, cache: 'no-store' })
       .then(function(r) { return r.ok ? r.text() : ''; })
+      .catch(function() { return ''; })
       .then(function(sha) {
-        if (sha) { window.globalData.commitSha = sha.trim(); localStorage.setItem('latestCommitSha', sha.trim()); }
-        var base = 'https://raw.githubusercontent.com/' + window.CONFIG.GITHUB_REPO + '/' + window.globalData.commitSha + '/';
+        if (sha && sha.trim()) { window.globalData.commitSha = sha.trim(); localStorage.setItem('latestCommitSha', sha.trim()); }
+        var ref = window.globalData.commitSha || window.CONFIG.GITHUB_BRANCH;
+        var base = 'https://raw.githubusercontent.com/' + window.CONFIG.GITHUB_REPO + '/' + ref + '/';
         return Promise.all([
-          fetch(base + 'lessons_index.json', { cache: 'no-store' }).then(function(r){ return r.ok ? r.json() : []; }),
+          fetch(base + 'lessons_index.json', { cache: 'no-store' }).then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }),
           fetch(base + 'records.json', { cache: 'no-store' }).then(function(r){ return r.ok ? r.json() : []; })
         ]);
       }).then(function(res) {
-        window.globalData.topics = res[0] || []; 
+        window.globalData.topics = (res[0] || []).map(function(t) { return { id: t.id, name: t.name, date: t.date }; });
         window.globalData.records = res[1] || [];
         window.refreshUI(); 
         updateSyncBadge(false, 0);
@@ -450,16 +486,17 @@
         .then(function(res) {
           sel.innerHTML = '';
           var list = (res && res.models && res.models.length) ? res.models : [window.CONFIG.GEMINI_DEFAULT_MODEL];
+          var hasDefault = false;
           list.forEach(function(m) {
             var opt = document.createElement('option'); opt.value = m.id; opt.innerText = m.displayName;
-            if (m.id === targetDefaultId) opt.selected = true;
+            if (m.id === targetDefaultId) { opt.selected = true; hasDefault = true; }
             sel.appendChild(opt);
           });
-          sel.value = targetDefaultId;
+          sel.value = hasDefault ? targetDefaultId : list[0].id;
         })
         .catch(function(err) {
           if (err.name === 'AbortError' || (err.message && err.message.indexOf('abort') !== -1)) return;
-          sel.innerHTML = '<option value="' + targetDefaultId + '">⚠️ 載入失敗</option>';
+          sel.innerHTML = '<option value="' + escapeHtml(targetDefaultId) + '">⚠️ 載入失敗 (' + escapeHtml(window.CONFIG.GEMINI_DEFAULT_MODEL.displayName || targetDefaultId) + ')</option>';
           updateSyncBadge(false, 0, '模型載入錯誤: ' + err.message);
         });
     }
@@ -467,21 +504,22 @@
     // ----------------------------------------------------
     // 獨立資料夾架構：極簡路徑產生器
     // ----------------------------------------------------
+    function getEffectiveRef() { return window.globalData.commitSha || window.CONFIG.GITHUB_BRANCH; }
     function getCleanWord(word) { return (word || '').toLowerCase().replace(/[^a-z0-9]/g, ''); }
     function getTopicBase(topicId) { return 'topics/' + topicId; }
     
     function getTopicDataUrl(topicId) {
-      return 'https://raw.githubusercontent.com/' + window.CONFIG.GITHUB_REPO + '/' + window.globalData.commitSha + '/' + getTopicBase(topicId) + '/data.json';
+      return 'https://raw.githubusercontent.com/' + window.CONFIG.GITHUB_REPO + '/' + getEffectiveRef() + '/' + getTopicBase(topicId) + '/data.json';
     }
     function getTopicImageUrl(topicId) {
-      return 'https://raw.githubusercontent.com/' + window.CONFIG.GITHUB_REPO + '/' + window.globalData.commitSha + '/' + getTopicBase(topicId) + '/image.jpg';
+      return 'https://raw.githubusercontent.com/' + window.CONFIG.GITHUB_REPO + '/' + getEffectiveRef() + '/' + getTopicBase(topicId) + '/image.jpg';
     }
     
     function getAudioPath(topicId, voiceName, word) {
       return getTopicBase(topicId) + '/' + voiceName + '/' + getCleanWord(word) + '.mp3';
     }
     function getAudioRawUrl(topicId, voiceName, word) {
-      return 'https://raw.githubusercontent.com/' + window.CONFIG.GITHUB_REPO + '/' + window.globalData.commitSha + '/' + getAudioPath(topicId, voiceName, word);
+      return 'https://raw.githubusercontent.com/' + window.CONFIG.GITHUB_REPO + '/' + getEffectiveRef() + '/' + getAudioPath(topicId, voiceName, word);
     }
 
     function ensureTopicDetailLoaded(topicId) {
@@ -492,10 +530,10 @@
         if(!r.ok) throw new Error("找不到資料檔 (data.json)");
         return r.json(); 
       }).then(function(detail) {
-        var tMeta = window.globalData.topics.find(function(t) { return t.id === topicId; }) || { id: topicId, name: 'Unknown' };
-        tMeta.items = detail.items; 
-        window.globalData.lessonCache[topicId] = tMeta; 
-        return tMeta; 
+        var meta = window.globalData.topics.find(function(t) { return t.id === topicId; }) || { id: topicId, name: 'Unknown' };
+        var cloned = { id: meta.id, name: meta.name, date: meta.date, items: detail.items || [] };
+        window.globalData.lessonCache[topicId] = cloned; 
+        return cloned; 
       }).catch(function(err){
         showFatalError('載入課題失敗：' + err.message);
         throw err;
@@ -575,7 +613,7 @@
         // 百分百原畫質，直接讀取原始檔案 Base64，不經 Canvas 壓縮
         var rawBase64 = e.target.result.split(',')[1];
         var imgUrl = e.target.result;
-        callGasApi('analyzeImagePositions', { base64Image: rawBase64, modelName: m }).then(function(res) {
+        callGasApi('analyzeImagePositions', { base64Image: rawBase64, mimeType: f.type || 'image/jpeg', modelName: m }).then(function(res) {
           document.getElementById('upload-btn').disabled = false; stat.innerText = '';
           var cleanItems = res.items.map(function(it) {
             var b = it.box_2d || it.boundingBox;
@@ -618,9 +656,11 @@
         var card = document.createElement('div'); card.className = 'bg-white rounded-lg shadow border border-slate-200 p-2 flex flex-col items-center grid-card'; card.onclick = function() { openSingleEdit(i); };
         var can = document.createElement('canvas'); can.className = 'w-full h-20 object-contain mb-1';
         var b = it.box_2d, img = gridEditorState.imgObj;
-        if (b && b.length === 4) {
-          var sw = (b[3] - b[1]) * img.width, sh = (b[2] - b[0]) * img.height;
-          can.width = sw; can.height = sh; can.getContext('2d').drawImage(img, b[1] * img.width, b[0] * img.height, sw, sh, 0, 0, sw, sh);
+        if (b && b.length === 4 && img) {
+          var sx = b[1] > 1 ? b[1] : b[1] * img.width, sy = b[0] > 1 ? b[0] : b[0] * img.height;
+          var ex = b[3] > 1 ? b[3] : b[3] * img.width, ey = b[2] > 1 ? b[2] : b[2] * img.height;
+          var sw = Math.max(1, ex - sx), sh = Math.max(1, ey - sy);
+          can.width = sw; can.height = sh; can.getContext('2d').drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
         }
         var txt = document.createElement('div'); txt.className = 'font-bold text-slate-800 text-sm truncate w-full text-center'; txt.innerText = it.word || '?';
         card.appendChild(can); card.appendChild(txt); c.appendChild(card);
@@ -630,8 +670,15 @@
     function openSingleEdit(idx) {
       activeEditIdx = idx; var it = gridEditorState.items[idx], b = it.box_2d, img = gridEditorState.imgObj;
       var can = document.getElementById('single-edit-canvas');
-      var sw = (b[3] - b[1]) * img.width, sh = (b[2] - b[0]) * img.height; can.width = sw; can.height = sh; 
-      can.getContext('2d').drawImage(img, b[1] * img.width, b[0] * img.height, sw, sh, 0, 0, sw, sh);
+      if (b && b.length === 4 && img) {
+        var sx = b[1] > 1 ? b[1] : b[1] * img.width, sy = b[0] > 1 ? b[0] : b[0] * img.height;
+        var ex = b[3] > 1 ? b[3] : b[3] * img.width, ey = b[2] > 1 ? b[2] : b[2] * img.height;
+        var sw = Math.max(1, ex - sx), sh = Math.max(1, ey - sy);
+        can.width = sw; can.height = sh;
+        can.getContext('2d').drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+      } else {
+        can.width = 1; can.height = 1;
+      }
       document.getElementById('single-edit-idx').innerText = (idx + 1) + '/10'; document.getElementById('single-edit-input').value = it.word;
       document.getElementById('single-edit-modal').classList.remove('hidden'); document.getElementById('single-edit-modal').classList.add('flex');
     }
@@ -655,20 +702,31 @@
       window.refreshUI(); window.closeGridEditor();
 
       var filesToCommit = [];
+      var pureTopics = window.globalData.topics.map(function(t) { return { id: t.id, name: t.name, date: t.date }; });
+      window.globalData.topics = pureTopics;
       // 上傳的 lessons_index.json 將純淨無 items
-      filesToCommit.push({ path: 'lessons_index.json', content: JSON.stringify(window.globalData.topics, null, 2) });
+      filesToCommit.push({ path: 'lessons_index.json', content: JSON.stringify(pureTopics, null, 2) });
       filesToCommit.push({ path: getTopicBase(id) + '/data.json', content: JSON.stringify({ items: gridEditorState.items }, null, 2) });
       if (gridEditorState.isNew && gridEditorState.base64) {
         filesToCommit.push({ path: getTopicBase(id) + '/image.jpg', base64: gridEditorState.base64 });
       }
 
-      syncEngine.initialPayload = { files: filesToCommit };
+      if (syncEngine.initialPayload && syncEngine.initialPayload.files) {
+        var merged = {};
+        syncEngine.initialPayload.files.forEach(function(f) { merged[f.path] = f; });
+        filesToCommit.forEach(function(f) { merged[f.path] = f; });
+        syncEngine.initialPayload = { files: Object.keys(merged).map(function(k) { return merged[k]; }) };
+      } else {
+        syncEngine.initialPayload = { files: filesToCommit };
+      }
       var words = gridEditorState.items.map(function(x){ return x.word; });
+      var added = 0;
       window.CONFIG.VOICE_MODELS.forEach(function(vConfig) {
         var pts = vConfig.split(',');
-        words.forEach(function(w) { syncEngine.queue.push({ topicId: id, word: w, voiceName: pts[0], langCode: pts[1] }); });
+        words.forEach(function(w) { syncEngine.queue.push({ topicId: id, word: w, voiceName: pts[0], langCode: pts[1] }); added++; });
       });
-      syncEngine.totalInQueue = syncEngine.queue.length; startSyncEngine();
+      syncEngine.totalInQueue = syncEngine.active ? (syncEngine.totalInQueue + added) : syncEngine.queue.length;
+      startSyncEngine();
     };
 
     window.deleteTopic = function(id) {
@@ -681,6 +739,7 @@
         if (res.commitSha) { window.globalData.commitSha = res.commitSha; localStorage.setItem('latestCommitSha', res.commitSha); }
         window.refreshUI(); updateSyncBadge(false, 0);
       }).catch(function(err) {
+        updateSyncBadge(false, 0, '刪除失敗: ' + err.message);
         alert('❌ 刪除失敗: ' + err.message);
       });
     };
@@ -734,13 +793,27 @@
     }
 
     function flushCommitBatch() {
+      if (syncEngine.isFlushing) return;
+      syncEngine.isFlushing = true;
       updateSyncBadge(true, 0, '自動同步...');
-      var payloadFiles = (syncEngine.initialPayload ? syncEngine.initialPayload.files : []).concat(syncEngine.commitBatch);
-      syncEngine.initialPayload = null; syncEngine.commitBatch = [];
+      var pendingInitial = syncEngine.initialPayload;
+      var pendingBatch = syncEngine.commitBatch.slice();
+      var payloadFiles = (pendingInitial ? pendingInitial.files : []).concat(pendingBatch);
+      syncEngine.initialPayload = null;
+      syncEngine.commitBatch = [];
       callGasApi('commitToGitHub', { commitSha: window.globalData.commitSha, files: payloadFiles }).then(function(res) {
+        syncEngine.isFlushing = false;
         window.globalData.commitSha = res.commitSha; localStorage.setItem('latestCommitSha', res.commitSha);
         updateSyncBadge(false, 0, '待下載後同步...'); processSyncQueue();
-      }).catch(function(err) { updateSyncBadge(false, 0, '同步錯誤: ' + err.message); syncEngine.active = false; });
+      }).catch(function(err) {
+        syncEngine.isFlushing = false;
+        if (pendingInitial && !syncEngine.initialPayload) syncEngine.initialPayload = pendingInitial;
+        syncEngine.commitBatch = pendingBatch.concat(syncEngine.commitBatch);
+        var dc = document.getElementById('download-controller');
+        if (dc) dc.style.display = 'none';
+        updateSyncBadge(false, 0, '同步錯誤: ' + err.message);
+        syncEngine.active = false;
+      });
     }
 
     window.triggerAutoSync = function() {
@@ -760,7 +833,7 @@
         listEl.innerHTML = '<div class="text-center text-emerald-600 py-4 font-bold">✅ 目前無待處理項目</div>';
       } else {
         syncEngine.queue.forEach(function(task, idx) {
-          listEl.innerHTML += '<div>' + (idx+1) + '. ' + task.word + ' (' + task.voiceName + ')</div>';
+          listEl.innerHTML += '<div>' + (idx+1) + '. ' + escapeHtml(task.word) + ' (' + escapeHtml(task.voiceName) + ')</div>';
         });
       }
     };
@@ -815,7 +888,7 @@
           });
         });
         return Promise.all(checkPromises).then(function(results) { renderAudioInspectResults(results, items); });
-      }).catch(function(err) { document.getElementById('inspect-content-list').innerHTML = '<div class="text-center text-red-500 py-4">檢查失敗: ' + err.message + '</div>'; });
+      }).catch(function(err) { document.getElementById('inspect-content-list').innerHTML = '<div class="text-center text-red-500 py-4">檢查失敗: ' + escapeHtml(err.message) + '</div>'; });
     };
 
     function renderAudioInspectResults(results, items) {
@@ -828,11 +901,11 @@
       for (var vName in grouped) {
         var list = grouped[vName], readyCount = list.filter(function(x) { return x.ok; }).length, isAllReady = (readyCount === list.length);
         var card = document.createElement('div'); card.className = 'p-2.5 rounded-xl border ' + (isAllReady ? 'border-emerald-200 bg-emerald-50/40' : 'border-amber-200 bg-amber-50/40');
-        var header = '<div class="flex justify-between items-center font-bold mb-1.5"><span class="text-slate-700 truncate max-w-[190px]">' + vName + '</span><span class="' + (isAllReady ? 'text-emerald-600' : 'text-amber-600') + '">' + readyCount + '/' + list.length + ' ' + (isAllReady ? '✅' : '⚠️') + '</span></div>';
+        var header = '<div class="flex justify-between items-center font-bold mb-1.5"><span class="text-slate-700 truncate max-w-[190px]">' + escapeHtml(vName) + '</span><span class="' + (isAllReady ? 'text-emerald-600' : 'text-amber-600') + '">' + readyCount + '/' + list.length + ' ' + (isAllReady ? '✅' : '⚠️') + '</span></div>';
         var wordsGrid = '<div class="grid grid-cols-2 gap-1 mt-1">';
         list.forEach(function(item) {
-          wordsGrid += '<div class="flex justify-between items-center bg-white px-2 py-1 rounded border border-slate-200 text-[11px]"><span class="truncate ' + (item.ok ? 'text-slate-700 font-bold' : 'text-red-400') + '">' + item.word + '</span>' +
-            (item.ok ? '<button onclick="window.playAudioDirect(\'' + item.activeUrl + '\')" class="text-indigo-600 font-bold px-1">▶️</button>' : '<span class="text-red-400 font-bold">缺</span>') + '</div>';
+          wordsGrid += '<div class="flex justify-between items-center bg-white px-2 py-1 rounded border border-slate-200 text-[11px]"><span class="truncate ' + (item.ok ? 'text-slate-700 font-bold' : 'text-red-400') + '">' + escapeHtml(item.word) + '</span>' +
+            (item.ok ? '<button data-play-url="' + escapeHtml(item.activeUrl) + '" onclick="window.playAudioDirect(this.dataset.playUrl)" class="text-indigo-600 font-bold px-1">▶️</button>' : '<span class="text-red-400 font-bold">缺</span>') + '</div>';
         });
         card.innerHTML = header + wordsGrid + '</div>'; container.appendChild(card);
       }
@@ -840,12 +913,14 @@
       if (badge) { badge.innerText = currentMissingAudioTasks.length === 0 ? '✅ 音檔齊全' : '⚠️ 缺 ' + currentMissingAudioTasks.length + ' 個'; badge.className = 'text-[11px] font-bold ' + (currentMissingAudioTasks.length === 0 ? 'text-emerald-600' : 'text-amber-600'); }
     }
     window.closeAudioInspectModal = function() { document.getElementById('audio-inspect-modal').classList.add('hidden'); document.getElementById('audio-inspect-modal').classList.remove('flex'); };
-    window.playAudioDirect = function(url) { if (currentAudioPlayer) currentAudioPlayer.pause(); currentAudioPlayer = new Audio(url); currentAudioPlayer.play().catch(function(){ showFatalError('音檔無法播放'); }); };
+    window.playAudioDirect = function(url) { sharedAudio.pause(); sharedAudio.src = url; sharedAudio.play().catch(function(){ showFatalError('音檔無法播放'); }); };
     
     window.healMissingAudio = function() {
       if (currentMissingAudioTasks.length === 0) return alert('無需補齊！');
-      currentMissingAudioTasks.forEach(function(t) { syncEngine.queue.push(t); });
-      syncEngine.totalInQueue = syncEngine.queue.length; startSyncEngine(); window.closeAudioInspectModal(); alert('已將 ' + currentMissingAudioTasks.length + ' 個缺檔排入下載佇列！');
+      var added = 0;
+      currentMissingAudioTasks.forEach(function(t) { syncEngine.queue.push(t); added++; });
+      syncEngine.totalInQueue = syncEngine.active ? (syncEngine.totalInQueue + added) : syncEngine.queue.length;
+      startSyncEngine(); window.closeAudioInspectModal(); alert('已將 ' + currentMissingAudioTasks.length + ' 個缺檔排入下載佇列！');
     };
 
     window.onTopicSelectChange = function() {
@@ -860,6 +935,7 @@
     window.changeImageHeight = function(delta) { quizImgHeight = Math.max(144, Math.min(480, quizImgHeight + delta)); localStorage.setItem('quizImgHeight', quizImgHeight); var cvs = document.getElementById('word-canvas'); if (cvs) cvs.style.height = quizImgHeight + 'px'; };
     window.startQuiz = function() {
       var s = document.getElementById('topic-select'); if (!s.value) return alert('請選擇課題');
+      unlockSharedAudio();
       currentTopicId = s.value; currentTopicName = s.options[s.selectedIndex].text;
       document.getElementsByName('quizMode').forEach(function(r) { if (r.checked) currentQuizMode = r.value; });
       var btn = document.getElementById('start-quiz-btn'); btn.disabled = true; btn.innerHTML = '⏳ 載入中...';
@@ -867,7 +943,7 @@
       ensureTopicDetailLoaded(currentTopicId).then(function(tData) {
         var qArray = (tData.items || []).slice();
         for (var i = qArray.length - 1; i > 0; i--) { var j = Math.floor(Math.random() * (i + 1)); var tmp = qArray[i]; qArray[i] = qArray[j]; qArray[j] = tmp; }
-        currentQuestions = qArray; currentIndex = 0; currentScore = 0; mistakes = []; currentTypedAnswer = '';
+        currentQuestions = qArray; currentIndex = 0; currentScore = 0; mistakes = []; currentTypedAnswer = ''; mcClickLocked = false;
         var img = new Image(); img.crossOrigin = 'anonymous';
         img.onload = function() {
           btn.disabled = false; btn.innerHTML = '▶️ 開始測驗'; gridEditorState.imgObj = img;
@@ -878,6 +954,8 @@
         };
         img.onerror = function() { btn.disabled = false; btn.innerHTML = '▶️ 開始測驗'; showFatalError("無法讀取測驗圖片"); };
         img.src = getTopicImageUrl(currentTopicId);
+      }).catch(function() {
+        btn.disabled = false; btn.innerHTML = '▶️ 開始測驗';
       });
     };
 
@@ -938,21 +1016,51 @@
     window.playCurrentQuizWord = function() {
       var q = currentQuestions[currentIndex]; if (!q) return; 
       var w = q.word, vCfg = (localStorage.getItem('selectedVoice') || window.CONFIG.DEFAULT_VOICE).split(','), vName = vCfg[0], langCode = vCfg[1];
-      if (currentAudioPlayer) currentAudioPlayer.pause(); if (window.speechSynthesis) window.speechSynthesis.cancel();
-      if (audioState[vName] && audioState[vName][w] && audioState[vName][w].base64) {
-        currentAudioPlayer = new Audio('data:audio/mp3;base64,' + audioState[vName][w].base64); currentAudioPlayer.play(); return;
-      }
-      var testAudio = new Audio(getAudioRawUrl(currentTopicId, vName, w));
-      testAudio.play().then(function() { currentAudioPlayer = testAudio; }).catch(function() {
+      sharedAudio.pause();
+      if (window.speechSynthesis) window.speechSynthesis.cancel();
+
+      var fallbackSpeakOnly = function() {
         if (window.speechSynthesis) { var u = new SpeechSynthesisUtterance(w); u.lang = langCode; window.speechSynthesis.speak(u); }
-        syncEngine.queue.push({ topicId: currentTopicId, word: w, voiceName: vName, langCode: langCode }); syncEngine.totalInQueue = syncEngine.queue.length; startSyncEngine();
+      };
+
+      var enqueueHealOnce = function() {
+        var exists = syncEngine.queue.some(function(t) { return t.topicId === currentTopicId && t.word === w && t.voiceName === vName; });
+        if (!exists) {
+          syncEngine.queue.push({ topicId: currentTopicId, word: w, voiceName: vName, langCode: langCode });
+          syncEngine.totalInQueue = syncEngine.active ? (syncEngine.totalInQueue + 1) : syncEngine.queue.length;
+          startSyncEngine();
+        }
+      };
+
+      if (audioState[vName] && audioState[vName][w] && audioState[vName][w].base64) {
+        sharedAudio.src = 'data:audio/mp3;base64,' + audioState[vName][w].base64;
+        sharedAudio.play().catch(function() { fallbackSpeakOnly(); });
+        return;
+      }
+
+      var rawUrl = getAudioRawUrl(currentTopicId, vName, w);
+      sharedAudio.onerror = null;
+      sharedAudio.src = rawUrl;
+      sharedAudio.play().catch(function(err) {
+        if (err && (err.name === 'NotAllowedError' || err.name === 'AbortError')) {
+          fallbackSpeakOnly();
+          return;
+        }
+        // Only check & heal if the file actually returned 404/network failure
+        fetch(rawUrl, { method: 'GET', headers: { 'Range': 'bytes=0-0' }, cache: 'no-store' }).then(function(r) {
+          if (!r.ok && r.status !== 206) enqueueHealOnce();
+        }).catch(function() {});
+        fallbackSpeakOnly();
       });
     };
 
     window.checkMcAnswer = function(idx) {
+      if (mcClickLocked) return;
       var btns = document.querySelectorAll('.mc-btn');
       if (currentMcChoices[idx].toLowerCase() === currentQuestions[currentIndex].word.toLowerCase()) {
-        btns[idx].classList.add('bg-emerald-100', 'border-emerald-500', 'text-emerald-800'); setTimeout(function() { currentIndex++; window.renderCurrentQuestion(); }, 550);
+        mcClickLocked = true;
+        btns[idx].classList.add('bg-emerald-100', 'border-emerald-500', 'text-emerald-800');
+        setTimeout(function() { mcClickLocked = false; currentIndex++; window.renderCurrentQuestion(); }, 550);
       } else { btns[idx].classList.add('bg-red-100', 'border-red-500', 'text-red-800'); window.playCurrentQuizWord(); }
     };
     
@@ -972,14 +1080,16 @@
       if (e.key === 'Backspace') {
           currentTypedAnswer = currentTypedAnswer.slice(0, -1);
       } else if (e.key === 'Enter') {
+          e.preventDefault();
           window.submitAnswer();
+          return;
       } else if (e.key === ' ') {
           e.preventDefault(); // 防止按空白鍵往下捲動頁面
           currentTypedAnswer += ' ';
       } else if (/^[a-zA-Z\-']$/.test(e.key)) {
           currentTypedAnswer += e.key.toLowerCase();
       }
-      document.getElementById('fake-answer-input').innerText = currentTypedAnswer;
+      document.getElementById('fake-answer-input').innerText = currentTypedAnswer.replace(/ /g, '\u00A0');
     });
 
     window.handleVK = function(k) {
@@ -1028,7 +1138,7 @@
           errBox.classList.add('flex');
           
           document.getElementById('error-user-ans').innerText = currentTypedAnswer || '(未填寫)';
-          document.getElementById('error-correct-ans').innerHTML = generateErrorDiffHtml(ans, currentQuestions[currentIndex].word);
+          document.getElementById('error-correct-ans').innerHTML = generateErrorDiffHtml(ans, (currentQuestions[currentIndex].word || '').trim());
           
           // 自動發音正確答案以加深印象
           window.playCurrentQuizWord();
@@ -1037,7 +1147,7 @@
     
     window.cancelQuiz = function() {
       if (!confirm('結束測驗？')) return;
-      if (currentAudioPlayer) currentAudioPlayer.pause(); if (window.speechSynthesis) window.speechSynthesis.cancel();
+      sharedAudio.pause(); if (window.speechSynthesis) window.speechSynthesis.cancel();
       document.getElementById('quiz-active').classList.add('hidden'); document.getElementById('quiz-setup').classList.remove('hidden'); document.getElementById('main-nav').classList.remove('hidden');
     };
     window.finishQuiz = function() {
@@ -1046,7 +1156,6 @@
       var scoreStr = currentQuizMode === 'view' ? '手寫' : (currentScore + '/' + currentQuestions.length + '(打字)'), detailsStr = currentQuizMode === 'view' ? '順序: ' + currentQuestions.map(function(q,i){ return (i+1) + '.' + q.word; }).join(', ') : (mistakes.length > 0 ? '錯誤: ' + mistakes.join(', ') : '全對');
       alert(currentQuizMode === 'view' ? '測驗結束！' : '得分: ' + currentScore);
       updateSyncBadge(true, 0, '儲存紀錄...');
-      var payloadFiles = [{ path: 'records.json', content: '' }];
       callGasApi('recordQuizResult', { topicId: currentTopicId, topicName: currentTopicName, score: scoreStr, details: detailsStr, commitSha: window.globalData.commitSha })
       .then(function(res) {
         if (res.newRecord) window.globalData.records.unshift(res.newRecord);
@@ -1071,12 +1180,13 @@
       var ul = document.getElementById('topic-list-ul'); ul.innerHTML = '';
       
       window.globalData.topics.forEach(function(t) {
-        select.innerHTML += '<option value="' + t.id + '">' + t.name + '</option>';
-        ul.innerHTML += '<li class="flex justify-between items-center p-3 bg-slate-50 border border-slate-200 rounded-lg mb-2 shadow-sm"><div class="flex flex-col flex-1 min-w-0 pr-2"><span class="font-bold text-slate-700 text-base truncate">' + t.name + '</span><span id="badge-voice-' + t.id + '" class="text-[11px] text-slate-400 font-medium">點擊檢查音檔...</span></div><div class="flex space-x-1.5 shrink-0"><button onclick="window.openAudioInspectModal(\'' + t.id + '\')" class="text-amber-700 font-bold px-2.5 py-1.5 bg-amber-50 border border-amber-200 rounded-lg text-xs shadow-sm">🎧 音檔</button><button onclick="window.openTopicEditor(\'' + t.id + '\')" class="text-indigo-600 font-bold px-3 py-1.5 bg-indigo-50 border border-indigo-200 rounded-lg text-xs shadow-sm">編輯</button><button onclick="window.deleteTopic(\'' + t.id + '\')" class="text-red-500 font-bold px-3 py-1.5 bg-red-50 border border-red-200 rounded-lg text-xs shadow-sm">刪除</button></div></li>';
+        select.innerHTML += '<option value="' + escapeHtml(t.id) + '">' + escapeHtml(t.name) + '</option>';
+        ul.innerHTML += '<li class="flex justify-between items-center p-3 bg-slate-50 border border-slate-200 rounded-lg mb-2 shadow-sm"><div class="flex flex-col flex-1 min-w-0 pr-2"><span class="font-bold text-slate-700 text-base truncate">' + escapeHtml(t.name) + '</span><span id="badge-voice-' + escapeHtml(t.id) + '" class="text-[11px] text-slate-400 font-medium">點擊檢查音檔...</span></div><div class="flex space-x-1.5 shrink-0"><button data-id="' + escapeHtml(t.id) + '" onclick="window.openAudioInspectModal(this.dataset.id)" class="text-amber-700 font-bold px-2.5 py-1.5 bg-amber-50 border border-amber-200 rounded-lg text-xs shadow-sm">🎧 音檔</button><button data-id="' + escapeHtml(t.id) + '" onclick="window.openTopicEditor(this.dataset.id)" class="text-indigo-600 font-bold px-3 py-1.5 bg-indigo-50 border border-indigo-200 rounded-lg text-xs shadow-sm">編輯</button><button data-id="' + escapeHtml(t.id) + '" onclick="window.deleteTopic(this.dataset.id)" class="text-red-500 font-bold px-3 py-1.5 bg-red-50 border border-red-200 rounded-lg text-xs shadow-sm">刪除</button></div></li>';
       });
 
-      if (!prevVal && window.globalData.topics.length > 0) { select.value = window.globalData.topics[0].id; } 
-      else if (prevVal) { select.value = prevVal; }
+      var prevExists = prevVal && window.globalData.topics.some(function(t) { return t.id === prevVal; });
+      if (prevExists) { select.value = prevVal; }
+      else if (window.globalData.topics.length > 0) { select.value = window.globalData.topics[0].id; }
       if (select.value) window.onTopicSelectChange();
 
       var filter = document.getElementById('record-filter');
@@ -1088,12 +1198,12 @@
         var existingNames = [];
         window.globalData.topics.forEach(function(t) {
             existingNames.push(t.name);
-            filter.innerHTML += '<option value="' + t.name + '"' + (t.name === currentFilter ? ' selected' : '') + '>' + t.name + '</option>';
+            filter.innerHTML += '<option value="' + escapeHtml(t.name) + '"' + (t.name === currentFilter ? ' selected' : '') + '>' + escapeHtml(t.name) + '</option>';
         });
         var recordNames = Array.from(new Set((window.globalData.records || []).map(function(r) { return r[2]; })));
         recordNames.forEach(function(rName) {
             if (existingNames.indexOf(rName) === -1) {
-                filter.innerHTML += '<option value="' + rName + '"' + (rName === currentFilter ? ' selected' : '') + '>🗑️ ' + rName + ' (已刪除)</option>';
+                filter.innerHTML += '<option value="' + escapeHtml(rName) + '"' + (rName === currentFilter ? ' selected' : '') + '>🗑️ ' + escapeHtml(rName) + ' (已刪除)</option>';
             }
         });
       }
@@ -1106,13 +1216,13 @@
       if (records.length === 0) return list.innerHTML = '<p class="text-center text-slate-400 py-4 text-sm">無紀錄</p>';
       records.forEach(function(r) {
         var badgeColor = (String(r[3]||'').indexOf('10/10') !== -1 || (r[4]||'').indexOf('全對') !== -1) ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'; if (String(r[3]||'').indexOf('手寫') !== -1) badgeColor = 'bg-indigo-100 text-indigo-700';
-        list.innerHTML += '<div class="bg-white border border-slate-200 rounded-lg p-3 shadow-sm mb-3"><div class="flex justify-between items-start mb-1"><span class="text-xs text-slate-500 font-medium">' + r[0] + '</span><span class="font-bold text-xs ' + badgeColor + ' px-2 py-0.5 rounded">' + String(r[3]||'') + '</span></div><div class="font-bold text-slate-800 text-sm mb-1">' + r[2] + '</div><div class="text-xs text-slate-600 bg-slate-50 p-2 rounded border border-slate-100">' + (r[4]||'無詳細紀錄') + '</div></div>';
+        list.innerHTML += '<div class="bg-white border border-slate-200 rounded-lg p-3 shadow-sm mb-3"><div class="flex justify-between items-start mb-1"><span class="text-xs text-slate-500 font-medium">' + escapeHtml(r[0]) + '</span><span class="font-bold text-xs ' + badgeColor + ' px-2 py-0.5 rounded">' + escapeHtml(String(r[3]||'')) + '</span></div><div class="font-bold text-slate-800 text-sm mb-1">' + escapeHtml(r[2]) + '</div><div class="text-xs text-slate-600 bg-slate-50 p-2 rounded border border-slate-100">' + escapeHtml(r[4]||'無詳細紀錄') + '</div></div>';
       });
     };
 
     window.prevQuestion = function() { if (currentIndex > 0) { currentIndex--; window.renderCurrentQuestion(); } };
     window.nextQuestion = function() { currentIndex++; window.renderCurrentQuestion(); };
-    window.getFormattedTime = function(){ var d = new Date(); return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate() + ' ' + d.getHours() + ':' + d.getMinutes(); };
+    window.getFormattedTime = function(){ var d = new Date(); return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()); };
   </script>
 </body>
 </html>

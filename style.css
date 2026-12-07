@@ -42,7 +42,7 @@ body {
   flex: 1.5;
 }
 
-@keyframes blink { 50% { border-right-color: transparent; } }
+@keyframes blink { 50% { opacity: 0; } }
 .fake-cursor::after {
   content: '|'; color: #3b82f6; animation: blink 1s step-start infinite; font-weight: normal; margin-left: 2px;
 }
